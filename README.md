@@ -22,6 +22,7 @@ python main.py
   - **Málo síly:** saně spadnou ze svahu před obručí (`You Crashed!`).
   - **Moc síly:** saně přeletí vysoko nad obručí (`You Crashed!`).
   - **Správné okno:** posádka čistě proletí obručí, diváci zvednou ruce a oslavují (`You Made It!`).
+- **Okno a zobrazení:** Okno se otevírá automaticky zvětšené podle rozlišení monitoru, lze jej libovolně roztahovat/maximalizovat se zachováním poměru stran 16:9 a klávesou **`F11`** (nebo **`Alt+Enter`**) přepínat na celou obrazovku.
 - **6 kol + vánoční BONUS:** od 3. kola obruč hoří, postupně se prodlužuje vzdálenost a zužuje okno síly (6. kolo a bonus vyžadují přesné načasování). Po pádu ryska na power baru ukáže předchozí pokus a **Try Again** tě vrátí na stejné kolo.
 
 ## Mapa modulů
@@ -30,7 +31,7 @@ python main.py
 .
 ├── main.py                 # Bootstrap, kontrola pygame, stavový automat (TITLE/ABOUT/PLAY/SUCCESS/CRASH/WIN)
 ├── game.py                 # Fyzika letu, křivka můstku, vyhodnocení okna síly, skóre, částice (bez závislosti na pygame)
-├── render.py               # Procedurální pixelová grafika (480x270 -> 2x), HUD, syntéza zvuků z PCM bufferu
+├── render.py               # Procedurální pixelová grafika (480x270 -> dynamický viewport), HUD, syntéza zvuků z PCM bufferu
 ├── levels.py               # Datová definice 6 kol + vánočního bonusu (pozice obruče, okno síly, plameny, texty)
 ├── config.py               # Konstanty, cesty (pathlib), feature flagy (USE_REAL_WORKER = False), rotující logování
 ├── workers/

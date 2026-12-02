@@ -27,10 +27,104 @@ def _import_pygame():
     return pygame
 
 
+def _compute_initial_window_size(pygame_mod) -> tuple[int, int]:
+    """Vybere větší výchozí velikost okna (16:9), která se pohodlně vejde na monitor."""
+    default_size = (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
+    try:
+        desktop_sizes = pygame_mod.display.get_desktop_sizes()
+    except Exception:  # noqa: BLE001
+        return default_size
+
+    if not desktop_sizes:
+        return default_size
+
+    desk_w, desk_h = desktop_sizes[0]
+    if desk_w <= 0 or desk_h <= 0:
+        return default_size
+
+    # Cílíme na ~82 % primárního monitoru (s rezervou pro lištu a rámeček okna)
+    max_w = max(config.MIN_WINDOW_WIDTH, int(desk_w * 0.82))
+    max_h = max(config.MIN_WINDOW_HEIGHT, int(desk_h * 0.82))
+
+    # Preferujeme ostrý celočíselný násobek 480x270 (např. 3x = 1440x810, 4x = 1920x1080)
+    int_scale = min(max_w // config.PIXEL_WIDTH, max_h // config.PIXEL_HEIGHT)
+    if int_scale >= config.PIXEL_SCALE:
+        return config.PIXEL_WIDTH * int_scale, config.PIXEL_HEIGHT * int_scale
+
+    # Na menších displejích využijeme maximální 16:9 rozměr v rámci rezervy
+    fit_scale = min(max_w / config.PIXEL_WIDTH, max_h / config.PIXEL_HEIGHT)
+    width = max(config.MIN_WINDOW_WIDTH, int(round(config.PIXEL_WIDTH * fit_scale)))
+    height = max(config.MIN_WINDOW_HEIGHT, int(round(config.PIXEL_HEIGHT * fit_scale)))
+    return width, height
+
+
+class _DisplayController:
+    """Spravuje měnitelné okno, minimální rozměr a přepínání celé obrazovky."""
+
+    def __init__(self, pygame_mod) -> None:
+        self._pygame = pygame_mod
+        self.windowed_size: tuple[int, int] = _compute_initial_window_size(pygame_mod)
+        self.is_fullscreen: bool = False
+        self.screen = pygame_mod.display.set_mode(self.windowed_size, pygame_mod.RESIZABLE)
+
+    def sync_surface(self, renderer) -> None:
+        """Synchronizuje aktuální display surface do rendereru bez resetu okna."""
+        current = self._pygame.display.get_surface()
+        if current is not None:
+            self.screen = current
+        cur_w, cur_h = self.screen.get_size()
+        if (
+            not self.is_fullscreen
+            and cur_w >= config.MIN_WINDOW_WIDTH
+            and cur_h >= config.MIN_WINDOW_HEIGHT
+        ):
+            self.windowed_size = (cur_w, cur_h)
+        renderer.set_screen(self.screen)
+
+    def handle_resize(self, width: int, height: int, renderer) -> None:
+        """Reaguje na změnu velikosti okna a hlídá minimální rozměr."""
+        if width <= 0 or height <= 0:
+            return
+        if self.is_fullscreen:
+            self.sync_surface(renderer)
+            return
+
+        clamped_w = max(width, config.MIN_WINDOW_WIDTH)
+        clamped_h = max(height, config.MIN_WINDOW_HEIGHT)
+        if (clamped_w, clamped_h) != (width, height):
+            self.screen = self._pygame.display.set_mode(
+                (clamped_w, clamped_h),
+                self._pygame.RESIZABLE,
+            )
+        else:
+            current = self._pygame.display.get_surface()
+            if current is not None:
+                self.screen = current
+        self.windowed_size = self.screen.get_size()
+        renderer.set_screen(self.screen)
+
+    def toggle_fullscreen(self, renderer) -> None:
+        """Přepne mezi oknem s měnitelnou velikostí a celou obrazovkou."""
+        if not self.is_fullscreen:
+            cur_w, cur_h = self.screen.get_size()
+            if cur_w >= config.MIN_WINDOW_WIDTH and cur_h >= config.MIN_WINDOW_HEIGHT:
+                self.windowed_size = (cur_w, cur_h)
+            self.screen = self._pygame.display.set_mode((0, 0), self._pygame.FULLSCREEN)
+            self.is_fullscreen = True
+        else:
+            self.screen = self._pygame.display.set_mode(
+                self.windowed_size,
+                self._pygame.RESIZABLE,
+            )
+            self.is_fullscreen = False
+        renderer.set_screen(self.screen)
+
+
 def _handle_events(
     pygame_mod,
     game: TobogganGame,
     renderer,
+    display: _DisplayController,
     mouse_charging: bool,
 ) -> tuple[bool, bool]:
     """Zpracuje vstupní události podle aktuálního stavu stavového automatu.
@@ -39,16 +133,33 @@ def _handle_events(
         pygame_mod: Naimportovaný modul ``pygame``.
         game: Instance ``TobogganGame``.
         renderer: Instance ``GameRenderer`` s mapou tlačítek.
+        display: Správce velikosti okna a fullscreenu.
         mouse_charging: Zda hráč aktuálně drží tlačítko myši pro nabíjení síly.
 
     Returns:
         Dvojice ``(pokračovat_ve_hře, mouse_charging)``.
     """
+    window_size_changed = getattr(pygame_mod, "WINDOWSIZECHANGED", None)
+
     for event in pygame_mod.event.get():
         if event.type == pygame_mod.QUIT:
             return False, False
 
+        if event.type == pygame_mod.VIDEORESIZE:
+            display.handle_resize(event.w, event.h, renderer)
+            continue
+
+        if window_size_changed is not None and event.type == window_size_changed:
+            display.sync_surface(renderer)
+            continue
+
         if event.type == pygame_mod.KEYDOWN:
+            if event.key == pygame_mod.K_F11 or (
+                event.key == pygame_mod.K_RETURN and (event.mod & pygame_mod.KMOD_ALT)
+            ):
+                display.toggle_fullscreen(renderer)
+                continue
+
             if event.key == pygame_mod.K_ESCAPE:
                 if game.state == GameState.TITLE:
                     return False, False
@@ -165,12 +276,12 @@ def main() -> int:
 
     pygame_mod.init()
     try:
-        screen = pygame_mod.display.set_mode((config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
+        display = _DisplayController(pygame_mod)
         pygame_mod.display.set_caption(config.WINDOW_TITLE)
         clock = pygame_mod.time.Clock()
 
         game = TobogganGame()
-        renderer = GameRenderer(screen)
+        renderer = GameRenderer(display.screen)
         sounds = SoundEffects(enabled=config.ENABLE_AUDIO)
 
         running = True
@@ -178,7 +289,13 @@ def main() -> int:
 
         while running:
             dt = clock.tick(config.FPS) / 1000.0
-            running, mouse_charging = _handle_events(pygame_mod, game, renderer, mouse_charging)
+            running, mouse_charging = _handle_events(
+                pygame_mod,
+                game,
+                renderer,
+                display,
+                mouse_charging,
+            )
             if not running:
                 break
 

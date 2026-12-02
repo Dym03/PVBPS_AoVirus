@@ -1,4 +1,4 @@
-"""Procedurální chunky pixel-art grafika (480x270 -> 960x540) a syntetizované zvuky."""
+"""Procedurální chunky pixel-art grafika (480x270 škálovaná na okno) a syntetizované zvuky."""
 
 from __future__ import annotations
 
@@ -206,7 +206,7 @@ class SoundEffects:
 
 
 # ---------------------------------------------------------------------------
-# Procedurální chunky pixel-art renderer (vše v 480x270 -> scale 2x na 960x540)
+# Procedurální chunky pixel-art renderer (vše v 480x270 -> dynamický viewport)
 # ---------------------------------------------------------------------------
 class GameRenderer:
     """Kreslí kompletní hru na interní 480x270 plochu a zvětšuje ji nearest-neighbor."""
@@ -227,9 +227,12 @@ class GameRenderer:
         self.screen = screen
         self.world_canvas = pygame.Surface((config.PIXEL_WIDTH, config.PIXEL_HEIGHT))
         self.canvas = pygame.Surface((config.PIXEL_WIDTH, config.PIXEL_HEIGHT))
+        self._viewport: pygame.Rect = pygame.Rect(0, 0, 0, 0)
+        self._scaled_canvas: pygame.Surface | None = None
+        self._update_viewport()
         self.buttons: dict[str, pygame.Rect] = {}
 
-        # Retro fonty laděné pro interní rozlišení 480x270 (zvětší se 2x bez rozmazání)
+        # Retro fonty laděné pro interní rozlišení 480x270 (zvětšují se ostře bez rozmazání)
         self.font_title = pygame.font.SysFont("dejavusans,arial,sans", 22, bold=True)
         self.font_heading = pygame.font.SysFont("dejavusans,arial,sans", 15, bold=True)
         self.font_sub = pygame.font.SysFont("dejavusans,arial,sans", 10, bold=True)
@@ -841,10 +844,47 @@ class GameRenderer:
         return self._shake_rng.randint(-amp, amp), self._shake_rng.randint(-amp, amp)
 
     # -----------------------------------------------------------------------
+    # Dynamický viewport a mapování souřadnic okna <-> plátna (480x270)
+    # -----------------------------------------------------------------------
+    def set_screen(self, screen: pygame.Surface) -> None:
+        """Aktualizuje cílový display surface po změně velikosti okna nebo fullscreenu."""
+        self.screen = screen
+        self._update_viewport()
+
+    def _update_viewport(self) -> None:
+        """Vypočítá vycentrovaný 16:9 viewport uvnitř aktuálních rozměrů okna."""
+        win_w, win_h = self.screen.get_size()
+        if win_w <= 0 or win_h <= 0:
+            return
+        scale = min(win_w / config.PIXEL_WIDTH, win_h / config.PIXEL_HEIGHT)
+        view_w = max(1, int(round(config.PIXEL_WIDTH * scale)))
+        view_h = max(1, int(round(config.PIXEL_HEIGHT * scale)))
+        view_x = (win_w - view_w) // 2
+        view_y = (win_h - view_h) // 2
+        new_viewport = pygame.Rect(view_x, view_y, view_w, view_h)
+        if new_viewport != self._viewport or self._scaled_canvas is None:
+            self._viewport = new_viewport
+            self._scaled_canvas = pygame.Surface(self._viewport.size, 0, self.canvas)
+
+    def screen_to_canvas(self, pos: tuple[int, int]) -> tuple[int, int] | None:
+        """Převede souřadnice v okně na logické souřadnice plátna 480x270."""
+        self._update_viewport()
+        if self._viewport.width <= 0 or self._viewport.height <= 0:
+            return None
+        if not self._viewport.collidepoint(pos):
+            return None
+        cx = int((pos[0] - self._viewport.left) * config.PIXEL_WIDTH / self._viewport.width)
+        cy = int((pos[1] - self._viewport.top) * config.PIXEL_HEIGHT / self._viewport.height)
+        return (
+            max(0, min(config.PIXEL_WIDTH - 1, cx)),
+            max(0, min(config.PIXEL_HEIGHT - 1, cy)),
+        )
+
+    # -----------------------------------------------------------------------
     # Hlavní vykreslovací metoda
     # -----------------------------------------------------------------------
     def render(self, game: TobogganGame, worker_status_text: str, worker_running: bool) -> None:
-        """Vykreslí kompletní hru v 480x270 a na konci zvětší na okno nearest-neighbor."""
+        """Vykreslí kompletní hru v 480x270 a na konci zvětší do aktuálního viewportu."""
         self.buttons.clear()
         self._sync_effects(game)
 
@@ -878,12 +918,17 @@ class GameRenderer:
         # 4) Kompaktní stavový řádek workeru v pravém dolním rohu
         self._render_worker_badge(worker_status_text, worker_running)
 
-        # 5) Jediné finální nearest-neighbor zvětšení 480x270 -> 960x540
-        pygame.transform.scale(
-            self.canvas,
-            (config.SCREEN_WIDTH, config.SCREEN_HEIGHT),
-            self.screen,
-        )
+        # 5) Jediné finální nearest-neighbor zvětšení 480x270 do vycentrovaného 16:9 viewportu
+        win_w, win_h = self.screen.get_size()
+        if win_w <= 0 or win_h <= 0:
+            return
+        self._update_viewport()
+        if self._scaled_canvas is None:
+            return
+        if self._viewport.size != (win_w, win_h) or self._viewport.topleft != (0, 0):
+            self.screen.fill(config.COLOR_INK)
+        pygame.transform.scale(self.canvas, self._viewport.size, self._scaled_canvas)
+        self.screen.blit(self._scaled_canvas, self._viewport.topleft)
 
     def _render_world(self, game: TobogganGame) -> None:
         """Složí 3 vrstvy pozadí, 2 vrstvy sněhu, postavy, obruč s ohněm a částice."""
@@ -1333,14 +1378,9 @@ class GameRenderer:
         pressed: bool = False,
         winter_sign: bool = False,
     ) -> None:
-        """Nakreslí retro pixel tlačítko na 480x270 canvas a uloží hit-rect v 960x540."""
-        # Přepočet klikací zóny do rozlišení okna (960x540)
-        self.buttons[key] = pygame.Rect(
-            rect.x * config.PIXEL_SCALE,
-            rect.y * config.PIXEL_SCALE,
-            rect.w * config.PIXEL_SCALE,
-            rect.h * config.PIXEL_SCALE,
-        )
+        """Nakreslí retro pixel tlačítko na 480x270 canvas a uloží jeho logický hit-rect."""
+        # Uložení klikací zóny v logických souřadnicích plátna (480x270)
+        self.buttons[key] = rect.copy()
 
         draw_rect = rect.move(0, 1) if pressed else rect
         if not pressed:
@@ -1550,19 +1590,20 @@ class GameRenderer:
             " • DRŽ MEZERNÍK nebo tlačítko GO — plní se power bar.",
             " • PUSŤ — saně s posádkou a kočkou se rozjedou po můstku.",
             " • Proleť obručí! Málo síly = pád, moc síly = přelet.",
+            " • F11 / Alt+Enter — celá obrazovka (okno lze libovolně roztáhnout).",
             "",
             "Pravidla:",
             " • 6 kol s rostoucí obtížností (od 3. kola hořící obruč) + BONUS.",
             " • Běží 100% offline s vrstvou pro background worker a ML.",
         ]
-        y = card.top + 42
+        y = card.top + 38
         for line in lines:
             col = config.COLOR_SNOW_BRIGHT if line.startswith(" ") else config.COLOR_FESTIVE_GOLD
             if not line.startswith(" ") and not line.endswith(":"):
                 col = config.COLOR_SKY_BOTTOM
             if line:
                 self._draw_text(self.font_body, line, (card.left + 16, y), col)
-            y += 13
+            y += 12
 
         self._draw_button(
             "back",
@@ -1730,8 +1771,11 @@ class GameRenderer:
         )
 
     def hit_test(self, pos: tuple[int, int]) -> str | None:
-        """Vrátí klíč tlačítka pod kurzorem myši (v souřadnicích okna 960x540)."""
+        """Vrátí klíč tlačítka pod kurzorem myši (v souřadnicích aktuálního okna)."""
+        canvas_pos = self.screen_to_canvas(pos)
+        if canvas_pos is None:
+            return None
         for key, rect in self.buttons.items():
-            if rect.collidepoint(pos):
+            if rect.collidepoint(canvas_pos):
                 return key
         return None

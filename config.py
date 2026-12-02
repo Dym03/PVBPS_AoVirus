@@ -31,14 +31,16 @@ LOG_BACKUP_COUNT: Final[int] = 3
 LOG_LEVEL: Final[int] = logging.INFO
 
 # ---------------------------------------------------------------------------
-# Zobrazení — chunky pixel canvas (480x270) škálovaný 2x na okno 960x540
+# Zobrazení — chunky pixel canvas (480x270) škálovaný do měnitelného okna
 # ---------------------------------------------------------------------------
 WINDOW_TITLE: Final[str] = "Toboggan Jump — Winter Edition"
 PIXEL_WIDTH: Final[int] = 480
 PIXEL_HEIGHT: Final[int] = 270
-PIXEL_SCALE: Final[int] = 2
+PIXEL_SCALE: Final[int] = 3
 SCREEN_WIDTH: Final[int] = PIXEL_WIDTH * PIXEL_SCALE
 SCREEN_HEIGHT: Final[int] = PIXEL_HEIGHT * PIXEL_SCALE
+MIN_WINDOW_WIDTH: Final[int] = PIXEL_WIDTH
+MIN_WINDOW_HEIGHT: Final[int] = PIXEL_HEIGHT
 FPS: Final[int] = 60
 
 # ---------------------------------------------------------------------------
